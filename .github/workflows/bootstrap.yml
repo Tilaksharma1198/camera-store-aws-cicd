@@ -241,6 +241,25 @@ jobs:
             fi
           done
 
+          # Import CloudWatch log groups if they already exist in AWS.
+          # logs:DeleteLogGroup is blocked in this lab account, so log groups
+          # from prior successful runs persist. Importing them prevents
+          # ResourceAlreadyExistsException errors.
+          for entry in \
+            "module.ec2.aws_cloudwatch_log_group.app:/camera-store/${ENV}/app" \
+            "module.ec2.aws_cloudwatch_log_group.nginx:/camera-store/${ENV}/nginx"; do
+            TF_ADDR="${entry%%:*}"
+            LG_NAME="${entry#*:}"
+            EXISTING=$(aws logs describe-log-groups \
+              --log-group-name-prefix "$LG_NAME" \
+              --query "logGroups[?logGroupName=='${LG_NAME}'].logGroupName" \
+              --output text 2>/dev/null)
+            if [ -n "$EXISTING" ] && [ "$EXISTING" != "None" ]; then
+              echo "Importing existing log group ${LG_NAME} → ${TF_ADDR}"
+              terraform import "${TF_ADDR}" "$LG_NAME" || true
+            fi
+          done
+
           terraform apply \
             -input=false \
             -auto-approve \
