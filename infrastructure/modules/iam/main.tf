@@ -235,7 +235,7 @@ resource "aws_iam_role_policy" "infra_provisioning" {
 # ─────────────────────────────────────────────────────────────────────────────
 resource "aws_iam_role" "app_deployment" {
   name                 = "${var.name_prefix}-app-deployment"
-  max_session_duration = 1800  # 30 min — sufficient for upload + deploy + health check
+  max_session_duration = 3600  # 1 hour — AWS minimum; sufficient for upload + deploy + health check
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
