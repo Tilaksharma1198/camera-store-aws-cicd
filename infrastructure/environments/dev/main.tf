@@ -14,15 +14,6 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
-
-  default_tags {
-    tags = {
-      Project     = "camera-store"
-      Environment = var.environment
-      ManagedBy   = "terraform"
-      Repository  = var.github_repository
-    }
-  }
 }
 
 data "aws_availability_zones" "available" {
