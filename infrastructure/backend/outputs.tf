@@ -8,11 +8,6 @@ output "state_bucket_arn" {
   value       = aws_s3_bucket.terraform_state.arn
 }
 
-output "lock_table_name" {
-  description = "DynamoDB table name for state locking."
-  value       = aws_dynamodb_table.terraform_lock.id
-}
-
 output "kms_key_arn" {
   description = "KMS key ARN used to encrypt state files."
   value       = aws_kms_key.terraform_state.arn
@@ -28,12 +23,12 @@ output "backend_config_snippet" {
   value = <<-EOT
     terraform {
       backend "s3" {
-        bucket         = "${aws_s3_bucket.terraform_state.id}"
-        key            = "camera-store/ENVIRONMENT/terraform.tfstate"
-        region         = "${var.aws_region}"
-        encrypt        = true
-        kms_key_id     = "${aws_kms_key.terraform_state.arn}"
-        dynamodb_table = "${aws_dynamodb_table.terraform_lock.id}"
+        bucket       = "${aws_s3_bucket.terraform_state.id}"
+        key          = "camera-store/ENVIRONMENT/terraform.tfstate"
+        region       = "${var.aws_region}"
+        encrypt      = true
+        kms_key_id   = "${aws_kms_key.terraform_state.arn}"
+        use_lockfile = true
       }
     }
   EOT

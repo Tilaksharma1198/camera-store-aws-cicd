@@ -15,7 +15,7 @@
 # Or keep backend state local and check it in (small, no sensitive values).
 
 terraform {
-  required_version = ">= 1.9"
+  required_version = ">= 1.10"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -49,7 +49,6 @@ resource "random_id" "suffix" {
 
 locals {
   bucket_name = "camera-store-tfstate-${random_id.suffix.hex}"
-  table_name  = "camera-store-tfstate-lock-${random_id.suffix.hex}"
 }
 
 # ─── KMS key for encrypting Terraform state ───────────────────────────────────
@@ -170,32 +169,5 @@ resource "aws_s3_bucket_policy" "terraform_state" {
 #     --bucket BUCKET_NAME \
 #     --versioning-configuration Status=Enabled,MFADelete=Enabled \
 #     --mfa "arn:aws:iam::ACCOUNT:mfa/root-account-mfa TOTP_CODE"
-
-# ─── DynamoDB table for state locking ─────────────────────────────────────────
-# Prevents concurrent Terraform runs from corrupting state.
-resource "aws_dynamodb_table" "terraform_lock" {
-  name         = local.table_name
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "LockID"
-
-  attribute {
-    name = "LockID"
-    type = "S"
-  }
-
-  server_side_encryption {
-    enabled     = true
-    kms_key_arn = aws_kms_key.terraform_state.arn
-  }
-
-  point_in_time_recovery {
-    enabled = true
-  }
-
-  tags = {
-    Name    = local.table_name
-    Purpose = "terraform-state-lock"
-  }
-}
 
 data "aws_caller_identity" "current" {}

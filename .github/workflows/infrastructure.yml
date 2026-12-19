@@ -51,7 +51,7 @@ concurrency:
   cancel-in-progress: false   # never cancel an in-flight apply
 
 env:
-  TF_VERSION: "1.9.8"
+  TF_VERSION: "1.10.3"
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
@@ -152,7 +152,7 @@ jobs:
             -backend-config="region=${{ env.AWS_REGION }}" \
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=${{ vars.TF_STATE_KMS_KEY_ARN }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_STATE_DYNAMODB_TABLE }}"
+            -backend-config="use_lockfile=true"
 
       - name: Terraform Validate
         working-directory: ${{ env.TF_WORKING_DIR }}
@@ -255,7 +255,7 @@ jobs:
             -backend-config="region=${{ env.AWS_REGION }}" \
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=${{ vars.TF_STATE_KMS_KEY_ARN }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_STATE_DYNAMODB_TABLE }}"
+            -backend-config="use_lockfile=true"
 
       - name: Download saved plan
         uses: actions/download-artifact@fa0a91b85d4f404e444306234dc7f7a9e9361b1b # v4.1.9

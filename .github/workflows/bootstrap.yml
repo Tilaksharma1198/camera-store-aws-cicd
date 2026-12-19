@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  TF_VERSION: "1.9.8"
+  TF_VERSION: "1.10.3"
 
 jobs:
   bootstrap:
@@ -82,15 +82,12 @@ jobs:
           # Capture outputs
           STATE_BUCKET=$(terraform output -raw state_bucket_name)
           KMS_KEY_ARN=$(terraform output -raw kms_key_arn)
-          LOCK_TABLE=$(terraform output -raw lock_table_name)
 
           echo "state_bucket=$STATE_BUCKET"   >> $GITHUB_OUTPUT
           echo "kms_key_arn=$KMS_KEY_ARN"     >> $GITHUB_OUTPUT
-          echo "lock_table=$LOCK_TABLE"       >> $GITHUB_OUTPUT
 
           echo "STATE_BUCKET=$STATE_BUCKET"   >> $GITHUB_ENV
           echo "KMS_KEY_ARN=$KMS_KEY_ARN"     >> $GITHUB_ENV
-          echo "LOCK_TABLE=$LOCK_TABLE"       >> $GITHUB_ENV
 
           echo "✅ State backend created: $STATE_BUCKET"
 
@@ -106,7 +103,7 @@ jobs:
             -backend-config="region=${{ github.event.inputs.aws_region }}" \
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=$KMS_KEY_ARN" \
-            -backend-config="dynamodb_table=$LOCK_TABLE"
+            -backend-config="use_lockfile=true"
 
           terraform apply \
             -input=false \
@@ -144,7 +141,6 @@ jobs:
           echo "| \`AWS_REGION\` | \`${{ github.event.inputs.aws_region }}\` |"               >> $GITHUB_STEP_SUMMARY
           echo "| \`TF_STATE_BUCKET\` | \`${{ steps.backend.outputs.state_bucket }}\` |"       >> $GITHUB_STEP_SUMMARY
           echo "| \`TF_STATE_KMS_KEY_ARN\` | \`${{ steps.backend.outputs.kms_key_arn }}\` |"   >> $GITHUB_STEP_SUMMARY
-          echo "| \`TF_STATE_DYNAMODB_TABLE\` | \`${{ steps.backend.outputs.lock_table }}\` |"  >> $GITHUB_STEP_SUMMARY
           echo "| \`INFRA_ROLE_ARN\` | \`${{ steps.infra.outputs.infra_role_arn }}\` |"         >> $GITHUB_STEP_SUMMARY
           echo "| \`DEPLOY_ROLE_ARN\` | \`${{ steps.infra.outputs.deploy_role_arn }}\` |"       >> $GITHUB_STEP_SUMMARY
           echo "| \`EC2_INSTANCE_ID\` | \`${{ steps.infra.outputs.ec2_instance_id }}\` |"       >> $GITHUB_STEP_SUMMARY
