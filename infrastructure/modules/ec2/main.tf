@@ -189,14 +189,12 @@ resource "aws_instance" "app" {
 
 # CloudWatch log group for application logs shipped from the EC2 instance.
 resource "aws_cloudwatch_log_group" "app" {
-  name              = "/camera-store/${var.environment}/app"
-  retention_in_days = 30
-  tags              = var.tags
+  name = "/camera-store/${var.environment}/app"
+  tags = var.tags
 }
 
 resource "aws_cloudwatch_log_group" "nginx" {
-  name              = "/camera-store/${var.environment}/nginx"
-  retention_in_days = 14
-  tags              = var.tags
+  name = "/camera-store/${var.environment}/nginx"
+  tags = var.tags
 }
 

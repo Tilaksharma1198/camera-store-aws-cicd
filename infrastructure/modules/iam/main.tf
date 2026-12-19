@@ -82,9 +82,8 @@ resource "aws_iam_role" "infra_provisioning" {
 
 # Infrastructure provisioning policy: least-privilege for Terraform operations.
 # Covers EC2, VPC, IAM, S3, KMS, SSM, DynamoDB, CloudWatch.
-resource "aws_iam_role_policy" "infra_provisioning" {
+resource "aws_iam_policy" "infra_provisioning" {
   name = "${var.name_prefix}-infra-provisioning-policy"
-  role = aws_iam_role.infra_provisioning.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -226,6 +225,11 @@ resource "aws_iam_role_policy" "infra_provisioning" {
   })
 }
 
+resource "aws_iam_role_policy_attachment" "infra_provisioning" {
+  role       = aws_iam_role.infra_provisioning.name
+  policy_arn = aws_iam_policy.infra_provisioning.arn
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ROLE 2: Application Deployment Role
 #
@@ -262,9 +266,8 @@ resource "aws_iam_role" "app_deployment" {
   tags = merge(var.tags, { Name = "${var.name_prefix}-app-deployment" })
 }
 
-resource "aws_iam_role_policy" "app_deployment" {
+resource "aws_iam_policy" "app_deployment" {
   name = "${var.name_prefix}-app-deployment-policy"
-  role = aws_iam_role.app_deployment.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -359,6 +362,11 @@ resource "aws_iam_role_policy" "app_deployment" {
   })
 }
 
+resource "aws_iam_role_policy_attachment" "app_deployment" {
+  role       = aws_iam_role.app_deployment.name
+  policy_arn = aws_iam_policy.app_deployment.arn
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ROLE 3: EC2 Runtime Role
 #
@@ -389,9 +397,8 @@ resource "aws_iam_role_policy_attachment" "ssm_core" {
 }
 
 # Additional app-specific permissions: S3 artifact download + KMS decrypt.
-resource "aws_iam_role_policy" "ec2_runtime_app" {
+resource "aws_iam_policy" "ec2_runtime_app" {
   name = "${var.name_prefix}-ec2-runtime-app-policy"
-  role = aws_iam_role.ec2_runtime.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -432,6 +439,11 @@ resource "aws_iam_role_policy" "ec2_runtime_app" {
       }
     ]
   })
+}
+
+resource "aws_iam_role_policy_attachment" "ec2_runtime_app" {
+  role       = aws_iam_role.ec2_runtime.name
+  policy_arn = aws_iam_policy.ec2_runtime_app.arn
 }
 
 # Instance profile is what EC2 uses to reference the role.
