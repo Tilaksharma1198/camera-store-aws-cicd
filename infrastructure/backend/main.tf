@@ -49,7 +49,7 @@ resource "random_id" "suffix" {
 
 locals {
   bucket_name = "camera-store-tfstate-${random_id.suffix.hex}"
-  table_name  = "camera-store-tfstate-lock"
+  table_name  = "camera-store-tfstate-lock-${random_id.suffix.hex}"
 }
 
 # ─── KMS key for encrypting Terraform state ───────────────────────────────────
@@ -58,7 +58,7 @@ locals {
 resource "aws_kms_key" "terraform_state" {
   description             = "KMS key for encrypting camera-store Terraform state"
   deletion_window_in_days = 10
-  enable_key_rotation     = true
+  enable_key_rotation     = false
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -81,7 +81,7 @@ resource "aws_kms_key" "terraform_state" {
 }
 
 resource "aws_kms_alias" "terraform_state" {
-  name          = "alias/camera-store-tfstate"
+  name          = "alias/camera-store-tfstate-${random_id.suffix.hex}"
   target_key_id = aws_kms_key.terraform_state.key_id
 }
 

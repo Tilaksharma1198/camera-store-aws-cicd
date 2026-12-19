@@ -36,7 +36,7 @@ data "aws_ami" "amazon_linux_2023" {
 resource "aws_kms_key" "ebs" {
   description             = "KMS key for encrypting camera-store EC2 EBS volumes"
   deletion_window_in_days = 10
-  enable_key_rotation     = true
+  enable_key_rotation     = false
 
   policy = jsonencode({
     Version = "2012-10-17"

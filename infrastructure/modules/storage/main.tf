@@ -26,7 +26,7 @@ locals {
 resource "aws_kms_key" "artifacts" {
   description             = "KMS key for encrypting camera-store application artifacts"
   deletion_window_in_days = 10
-  enable_key_rotation     = true
+  enable_key_rotation     = false
 
   policy = jsonencode({
     Version = "2012-10-17"
