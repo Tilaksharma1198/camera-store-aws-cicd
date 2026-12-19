@@ -148,6 +148,54 @@ jobs:
               && echo "deleted $alias" || echo "skipped $alias (not found)"
           done
 
+          # Delete orphaned VPCs and all their dependencies from prior failed runs.
+          # Each failed Phase 2 leaves a camera-store VPC behind; the default limit
+          # is 5 VPCs per region and orphans fill it up quickly.
+          for VPC_ID in $(aws ec2 describe-vpcs \
+            --filters "Name=tag:Name,Values=camera-store-${ENV}-vpc" \
+            --query 'Vpcs[].VpcId' --output text 2>/dev/null | tr '\t' '\n'); do
+            [ -z "$VPC_ID" ] || [ "$VPC_ID" = "None" ] && continue
+            echo "Cleaning up orphaned VPC: $VPC_ID"
+
+            # 1. Delete subnets (auto-removes their route-table associations)
+            aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" \
+              --query 'Subnets[].SubnetId' --output text 2>/dev/null \
+            | tr '\t' '\n' | while read -r id; do
+                [ -n "$id" ] && aws ec2 delete-subnet --subnet-id "$id" 2>/dev/null || true
+              done
+
+            # 2. Delete custom route tables (main table deletion fails silently)
+            aws ec2 describe-route-tables \
+              --filters "Name=vpc-id,Values=$VPC_ID" \
+              --query 'RouteTables[].RouteTableId' --output text 2>/dev/null \
+            | tr '\t' '\n' | while read -r id; do
+                [ -n "$id" ] && aws ec2 delete-route-table --route-table-id "$id" 2>/dev/null || true
+              done
+
+            # 3. Detach and delete internet gateways
+            aws ec2 describe-internet-gateways \
+              --filters "Name=attachment.vpc-id,Values=$VPC_ID" \
+              --query 'InternetGateways[].InternetGatewayId' --output text 2>/dev/null \
+            | tr '\t' '\n' | while read -r id; do
+                [ -n "$id" ] && {
+                  aws ec2 detach-internet-gateway --internet-gateway-id "$id" --vpc-id "$VPC_ID" 2>/dev/null || true
+                  aws ec2 delete-internet-gateway --internet-gateway-id "$id" 2>/dev/null || true
+                }
+              done
+
+            # 4. Delete non-default security groups
+            aws ec2 describe-security-groups \
+              --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=camera-store-*" \
+              --query 'SecurityGroups[].GroupId' --output text 2>/dev/null \
+            | tr '\t' '\n' | while read -r id; do
+                [ -n "$id" ] && aws ec2 delete-security-group --group-id "$id" 2>/dev/null || true
+              done
+
+            # 5. Delete VPC
+            aws ec2 delete-vpc --vpc-id "$VPC_ID" 2>/dev/null \
+              && echo "deleted VPC $VPC_ID" || echo "skipped VPC $VPC_ID"
+          done
+
           echo "Pre-cleanup complete"
 
       # ── Phase 2: Create full infrastructure using S3 backend ───────────────
