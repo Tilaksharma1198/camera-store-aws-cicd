@@ -91,6 +91,81 @@ jobs:
 
           echo "✅ State backend created: $STATE_BUCKET"
 
+      # ── Pre-Phase-2 cleanup: remove orphaned resources from prior failed runs ──
+      # Safe to run on every bootstrap because:
+      #   - If resources don't exist, all commands silently succeed (|| true)
+      #   - If bootstrap previously succeeded, the user should not be re-running this
+      - name: Clean up orphaned resources from prior failed runs
+        env:
+          ENV: ${{ github.event.inputs.environment }}
+        run: |
+          # Detach all managed policies from each role before attempting deletion
+          for role in \
+            camera-store-${ENV}-infra-provisioning \
+            camera-store-${ENV}-app-deployment \
+            camera-store-${ENV}-ec2-runtime; do
+            aws iam list-attached-role-policies --role-name "$role" \
+              --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null \
+            | tr '\t' '\n' \
+            | while read -r arn; do
+                [ -n "$arn" ] && aws iam detach-role-policy --role-name "$role" --policy-arn "$arn" 2>/dev/null || true
+              done
+          done
+
+          # Remove role from instance profile, then delete profile
+          aws iam remove-role-from-instance-profile \
+            --instance-profile-name camera-store-${ENV}-ec2-instance-profile \
+            --role-name camera-store-${ENV}-ec2-runtime 2>/dev/null || true
+          aws iam delete-instance-profile \
+            --instance-profile-name camera-store-${ENV}-ec2-instance-profile 2>/dev/null || true
+
+          # Delete IAM roles
+          for role in \
+            camera-store-${ENV}-infra-provisioning \
+            camera-store-${ENV}-app-deployment \
+            camera-store-${ENV}-ec2-runtime; do
+            aws iam delete-role --role-name "$role" 2>/dev/null \
+              && echo "deleted role $role" || echo "skipped role $role (not found)"
+          done
+
+          # Delete customer-managed IAM policies (created as managed in latest code)
+          for policy_name in \
+            camera-store-${ENV}-infra-provisioning-policy \
+            camera-store-${ENV}-app-deployment-policy \
+            camera-store-${ENV}-ec2-runtime-app-policy; do
+            POLICY_ARN=$(aws iam list-policies --scope Local \
+              --query "Policies[?PolicyName=='${policy_name}'].Arn" \
+              --output text 2>/dev/null)
+            if [ -n "$POLICY_ARN" ] && [ "$POLICY_ARN" != "None" ]; then
+              aws iam delete-policy --policy-arn "$POLICY_ARN" \
+                && echo "deleted policy $policy_name" || echo "skipped policy $policy_name"
+            else
+              echo "skipped policy $policy_name (not found)"
+            fi
+          done
+
+          # Delete GitHub OIDC provider (unique per account URL, not per env)
+          OIDC_ARN=$(aws iam list-open-id-connect-providers \
+            --query "OpenIDConnectProviderList[?contains(Arn,'token.actions.githubusercontent.com')].Arn" \
+            --output text 2>/dev/null)
+          if [ -n "$OIDC_ARN" ] && [ "$OIDC_ARN" != "None" ]; then
+            aws iam delete-open-id-connect-provider \
+              --open-id-connect-provider-arn "$OIDC_ARN" \
+              && echo "deleted OIDC provider" || echo "skipped OIDC provider"
+          else
+            echo "skipped OIDC provider (not found)"
+          fi
+
+          # Delete KMS aliases (keys themselves are orphaned but non-conflicting)
+          for alias in \
+            alias/camera-store-${ENV}-artifacts \
+            alias/camera-store-${ENV}-ebs; do
+            aws kms delete-alias --alias-name "$alias" 2>/dev/null \
+              && echo "deleted $alias" || echo "skipped $alias (not found)"
+          done
+
+          echo "Pre-cleanup complete"
+
       # ── Phase 2: Create full infrastructure using S3 backend ───────────────
       - name: Phase 2 — Apply infrastructure
         id: infra
