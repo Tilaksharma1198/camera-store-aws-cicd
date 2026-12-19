@@ -128,22 +128,6 @@ jobs:
               && echo "deleted role $role" || echo "skipped role $role (not found)"
           done
 
-          # Delete customer-managed IAM policies (created as managed in latest code)
-          for policy_name in \
-            camera-store-${ENV}-infra-provisioning-policy \
-            camera-store-${ENV}-app-deployment-policy \
-            camera-store-${ENV}-ec2-runtime-app-policy; do
-            POLICY_ARN=$(aws iam list-policies --scope Local \
-              --query "Policies[?PolicyName=='${policy_name}'].Arn" \
-              --output text 2>/dev/null)
-            if [ -n "$POLICY_ARN" ] && [ "$POLICY_ARN" != "None" ]; then
-              aws iam delete-policy --policy-arn "$POLICY_ARN" \
-                && echo "deleted policy $policy_name" || echo "skipped policy $policy_name"
-            else
-              echo "skipped policy $policy_name (not found)"
-            fi
-          done
-
           # Delete GitHub OIDC provider (unique per account URL, not per env)
           OIDC_ARN=$(aws iam list-open-id-connect-providers \
             --query "OpenIDConnectProviderList[?contains(Arn,'token.actions.githubusercontent.com')].Arn" \
@@ -170,6 +154,8 @@ jobs:
       - name: Phase 2 — Apply infrastructure
         id: infra
         working-directory: infrastructure/environments/${{ github.event.inputs.environment }}
+        env:
+          ENV: ${{ github.event.inputs.environment }}
         run: |
           terraform init \
             -input=false \
@@ -179,6 +165,25 @@ jobs:
             -backend-config="encrypt=true" \
             -backend-config="kms_key_id=$KMS_KEY_ARN" \
             -backend-config="use_lockfile=true"
+
+          # Import IAM managed policies if they already exist in AWS.
+          # iam:DeletePolicy is blocked in this lab account, so orphaned policies
+          # from prior failed runs persist. Importing them into state prevents
+          # EntityAlreadyExists errors — Terraform will update them in-place instead.
+          for entry in \
+            "infra_provisioning:camera-store-${ENV}-infra-provisioning-policy" \
+            "app_deployment:camera-store-${ENV}-app-deployment-policy" \
+            "ec2_runtime_app:camera-store-${ENV}-ec2-runtime-app-policy"; do
+            TF_KEY="${entry%%:*}"
+            POLICY_NAME="${entry##*:}"
+            POLICY_ARN=$(aws iam list-policies --scope Local \
+              --query "Policies[?PolicyName=='${POLICY_NAME}'].Arn" \
+              --output text 2>/dev/null)
+            if [ -n "$POLICY_ARN" ] && [ "$POLICY_ARN" != "None" ]; then
+              echo "Importing existing policy ${POLICY_NAME} → module.iam.aws_iam_policy.${TF_KEY}"
+              terraform import "module.iam.aws_iam_policy.${TF_KEY}" "$POLICY_ARN" || true
+            fi
+          done
 
           terraform apply \
             -input=false \
