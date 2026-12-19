@@ -147,7 +147,12 @@ jobs:
         run: |
           terraform init \
             -input=false \
-            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate"
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="kms_key_id=${{ vars.TF_STATE_KMS_KEY_ARN }}" \
+            -backend-config="dynamodb_table=${{ vars.TF_STATE_DYNAMODB_TABLE }}"
 
       - name: Terraform Validate
         working-directory: ${{ env.TF_WORKING_DIR }}
@@ -245,7 +250,12 @@ jobs:
         run: |
           terraform init \
             -input=false \
-            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate"
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="kms_key_id=${{ vars.TF_STATE_KMS_KEY_ARN }}" \
+            -backend-config="dynamodb_table=${{ vars.TF_STATE_DYNAMODB_TABLE }}"
 
       - name: Download saved plan
         uses: actions/download-artifact@fa0a91b85d4f404e444306234dc7f7a9e9361b1b # v4.1.9

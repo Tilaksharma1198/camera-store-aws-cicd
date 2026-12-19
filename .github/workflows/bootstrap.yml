@@ -1,0 +1,166 @@
+# Bootstrap Pipeline — ONE-TIME USE ONLY
+#
+# PURPOSE: Creates the state backend AND full infrastructure on first run.
+# Uses temporary AWS credentials stored as GitHub Secrets.
+#
+# AFTER THIS RUNS:
+#   1. Set the GitHub Variables shown in the job summary
+#   2. Delete BOOTSTRAP_AWS_ACCESS_KEY_ID and BOOTSTRAP_AWS_SECRET_ACCESS_KEY
+#      from GitHub Secrets — they are no longer needed.
+#   3. All future infrastructure changes use the OIDC pipeline (infrastructure.yml)
+#
+# REQUIRED GITHUB SECRETS (temporary — delete after bootstrap):
+#   BOOTSTRAP_AWS_ACCESS_KEY_ID     — IAM user access key with admin permissions
+#   BOOTSTRAP_AWS_SECRET_ACCESS_KEY — IAM user secret key
+
+name: Bootstrap (One-Time Setup)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to bootstrap"
+        required: true
+        default: "prod"
+        type: choice
+        options:
+          - prod
+          - dev
+      aws_region:
+        description: "AWS Region"
+        required: true
+        default: "us-east-1"
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.9.8"
+
+jobs:
+  bootstrap:
+    name: Bootstrap (${{ github.event.inputs.environment }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54531c595578fb6f8e22207bfb677f2a2c06 # v3.1.2
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (temporary bootstrap credentials)
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          aws-access-key-id: ${{ secrets.BOOTSTRAP_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.BOOTSTRAP_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ github.event.inputs.aws_region }}
+          mask-aws-account-id: true
+
+      - name: Verify AWS identity
+        run: |
+          echo "Bootstrap using identity:"
+          aws sts get-caller-identity --output table
+
+      # ── Phase 1: Create S3 state bucket + DynamoDB lock table ──────────────
+      # Runs with local state (bootstrap is its own state)
+      - name: Phase 1 — Create Terraform state backend
+        id: backend
+        working-directory: infrastructure/backend
+        run: |
+          terraform init
+
+          terraform apply \
+            -auto-approve \
+            -var="aws_region=${{ github.event.inputs.aws_region }}"
+
+          # Capture outputs
+          STATE_BUCKET=$(terraform output -raw state_bucket_name)
+          KMS_KEY_ARN=$(terraform output -raw kms_key_arn)
+          LOCK_TABLE=$(terraform output -raw lock_table_name)
+
+          echo "state_bucket=$STATE_BUCKET"   >> $GITHUB_OUTPUT
+          echo "kms_key_arn=$KMS_KEY_ARN"     >> $GITHUB_OUTPUT
+          echo "lock_table=$LOCK_TABLE"       >> $GITHUB_OUTPUT
+
+          echo "STATE_BUCKET=$STATE_BUCKET"   >> $GITHUB_ENV
+          echo "KMS_KEY_ARN=$KMS_KEY_ARN"     >> $GITHUB_ENV
+          echo "LOCK_TABLE=$LOCK_TABLE"       >> $GITHUB_ENV
+
+          echo "✅ State backend created: $STATE_BUCKET"
+
+      # ── Phase 2: Create full infrastructure using S3 backend ───────────────
+      - name: Phase 2 — Apply infrastructure
+        id: infra
+        working-directory: infrastructure/environments/${{ github.event.inputs.environment }}
+        run: |
+          terraform init \
+            -input=false \
+            -backend-config="bucket=$STATE_BUCKET" \
+            -backend-config="key=camera-store/${{ github.event.inputs.environment }}/terraform.tfstate" \
+            -backend-config="region=${{ github.event.inputs.aws_region }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="kms_key_id=$KMS_KEY_ARN" \
+            -backend-config="dynamodb_table=$LOCK_TABLE"
+
+          terraform apply \
+            -input=false \
+            -auto-approve \
+            -var="environment=${{ github.event.inputs.environment }}" \
+            -var="github_repository=${{ github.repository }}" \
+            -var="aws_region=${{ github.event.inputs.aws_region }}"
+
+          # Capture infrastructure outputs
+          INFRA_ROLE_ARN=$(terraform output -raw infra_role_arn)
+          DEPLOY_ROLE_ARN=$(terraform output -raw deploy_role_arn)
+          EC2_INSTANCE_ID=$(terraform output -raw ec2_instance_id)
+          ARTIFACT_BUCKET=$(terraform output -raw artifact_bucket_name)
+
+          echo "infra_role_arn=$INFRA_ROLE_ARN"     >> $GITHUB_OUTPUT
+          echo "deploy_role_arn=$DEPLOY_ROLE_ARN"   >> $GITHUB_OUTPUT
+          echo "ec2_instance_id=$EC2_INSTANCE_ID"   >> $GITHUB_OUTPUT
+          echo "artifact_bucket=$ARTIFACT_BUCKET"   >> $GITHUB_OUTPUT
+
+          echo "✅ Infrastructure created."
+
+      # ── Print all GitHub Variables that need to be set ─────────────────────
+      - name: Summary — Set these GitHub Variables
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ## ✅ Bootstrap Complete
+
+          ### Step 1: Set these GitHub Actions Variables
+          Go to: **Settings → Secrets and variables → Actions → Variables**
+
+          | Variable | Value |
+          |---|---|
+          EOF
+
+          echo "| \`AWS_REGION\` | \`${{ github.event.inputs.aws_region }}\` |"               >> $GITHUB_STEP_SUMMARY
+          echo "| \`TF_STATE_BUCKET\` | \`${{ steps.backend.outputs.state_bucket }}\` |"       >> $GITHUB_STEP_SUMMARY
+          echo "| \`TF_STATE_KMS_KEY_ARN\` | \`${{ steps.backend.outputs.kms_key_arn }}\` |"   >> $GITHUB_STEP_SUMMARY
+          echo "| \`TF_STATE_DYNAMODB_TABLE\` | \`${{ steps.backend.outputs.lock_table }}\` |"  >> $GITHUB_STEP_SUMMARY
+          echo "| \`INFRA_ROLE_ARN\` | \`${{ steps.infra.outputs.infra_role_arn }}\` |"         >> $GITHUB_STEP_SUMMARY
+          echo "| \`DEPLOY_ROLE_ARN\` | \`${{ steps.infra.outputs.deploy_role_arn }}\` |"       >> $GITHUB_STEP_SUMMARY
+          echo "| \`EC2_INSTANCE_ID\` | \`${{ steps.infra.outputs.ec2_instance_id }}\` |"       >> $GITHUB_STEP_SUMMARY
+          echo "| \`ARTIFACT_BUCKET_NAME\` | \`${{ steps.infra.outputs.artifact_bucket }}\` |"  >> $GITHUB_STEP_SUMMARY
+
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+
+          ### Step 2: Create GitHub Environment
+          Go to: **Settings → Environments → New environment**
+          - Name: `production`
+          - Add required reviewers
+
+          ### Step 3: Delete bootstrap credentials
+          Go to: **Settings → Secrets and variables → Actions → Secrets**
+          - Delete `BOOTSTRAP_AWS_ACCESS_KEY_ID`
+          - Delete `BOOTSTRAP_AWS_SECRET_ACCESS_KEY`
+
+          > After this, all infrastructure changes use OIDC (no stored credentials).
+          EOF
