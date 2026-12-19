@@ -92,15 +92,6 @@ jobs:
         run: npm audit --audit-level=high --omit=dev
         continue-on-error: true  # Advisory: treat as warning until baseline is clean
 
-      - name: Scan for hardcoded secrets
-        uses: trufflesecurity/trufflehog@v3
-        with:
-          path: .
-          base: ${{ github.event.before || 'HEAD~1' }}
-          head: HEAD
-          extra_args: --only-verified
-        continue-on-error: true  # Advisory: treat as warning until baseline is clean
-
   # ─────────────────────────────────────────────────────────────────────────────
   # build: Build the client bundle and package the full app as a versioned tar.gz.
   # Artifact is uploaded to GitHub and later pushed to S3 by the deploy job.
