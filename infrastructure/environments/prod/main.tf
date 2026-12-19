@@ -57,18 +57,11 @@ module "storage" {
   source = "../../modules/storage"
 
   name_prefix             = local.name_prefix
-  app_deployment_role_arn = module.iam.app_deployment_role_arn
-  ec2_runtime_role_arn    = module.iam.ec2_runtime_role_arn
   artifact_retention_days = var.artifact_retention_days
   tags                    = local.common_tags
-
-  depends_on = [module.iam]
 }
 
 # ─── IAM (OIDC, 3 roles) ─────────────────────────────────────────────────────
-# Note: storage module depends on IAM role ARNs for bucket policy.
-# We use a two-pass approach: IAM creates roles → storage uses ARNs → IAM uses bucket name.
-# Terraform handles this circular reference via depends_on and module outputs.
 module "iam" {
   source = "../../modules/iam"
 

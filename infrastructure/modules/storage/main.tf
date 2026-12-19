@@ -39,24 +39,6 @@ resource "aws_kms_key" "artifacts" {
         }
         Action   = "kms:*"
         Resource = "*"
-      },
-      {
-        Sid    = "AllowDeploymentRoleEncrypt"
-        Effect = "Allow"
-        Principal = {
-          AWS = var.app_deployment_role_arn
-        }
-        Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
-        Resource = "*"
-      },
-      {
-        Sid    = "AllowEC2RuntimeDecrypt"
-        Effect = "Allow"
-        Principal = {
-          AWS = var.ec2_runtime_role_arn
-        }
-        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = "*"
       }
     ]
   })
@@ -135,20 +117,6 @@ resource "aws_s3_bucket_policy" "artifacts" {
             "s3:x-amz-server-side-encryption" = "aws:kms"
           }
         }
-      },
-      {
-        Sid       = "AllowDeploymentRoleUpload"
-        Effect    = "Allow"
-        Principal = { AWS = var.app_deployment_role_arn }
-        Action    = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
-        Resource  = "${aws_s3_bucket.artifacts.arn}/artifacts/*"
-      },
-      {
-        Sid       = "AllowEC2Download"
-        Effect    = "Allow"
-        Principal = { AWS = var.ec2_runtime_role_arn }
-        Action    = ["s3:GetObject", "s3:HeadObject"]
-        Resource  = "${aws_s3_bucket.artifacts.arn}/artifacts/*"
       }
     ]
   })
