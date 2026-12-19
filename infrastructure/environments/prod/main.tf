@@ -89,8 +89,9 @@ resource "aws_ssm_parameter" "infra_outputs" {
     "/camera-store/${var.environment}/infra/ec2-instance-id"     = module.ec2.instance_id
   }
 
-  name  = each.key
-  type  = "String"
-  value = each.value
-  tags  = local.common_tags
+  name      = each.key
+  type      = "String"
+  value     = each.value
+  overwrite = true
+  tags      = local.common_tags
 }

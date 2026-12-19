@@ -89,6 +89,7 @@ resource "aws_ssm_parameter" "db_password" {
   type        = "SecureString"
   value       = random_password.db_password.result
   key_id      = var.ssm_kms_key_id
+  overwrite   = true
 
   tags = var.tags
 
@@ -103,6 +104,7 @@ resource "aws_ssm_parameter" "database_url" {
   type        = "SecureString"
   value       = "postgres://app:${random_password.db_password.result}@localhost:5432/camera_store"
   key_id      = var.ssm_kms_key_id
+  overwrite   = true
 
   tags = var.tags
 
@@ -113,19 +115,21 @@ resource "aws_ssm_parameter" "database_url" {
 
 # Store non-sensitive runtime values so the deployment pipeline can discover them.
 resource "aws_ssm_parameter" "instance_id_placeholder" {
-  name        = "/camera-store/${var.environment}/ec2/instance-id"
+  name      = "/camera-store/${var.environment}/ec2/instance-id"
   description = "EC2 instance ID — written after instance creation"
-  type        = "String"
-  value       = aws_instance.app.id
+  type      = "String"
+  value     = aws_instance.app.id
+  overwrite = true
 
   tags = var.tags
 }
 
 resource "aws_ssm_parameter" "artifact_bucket" {
-  name        = "/camera-store/${var.environment}/s3/artifact-bucket"
+  name      = "/camera-store/${var.environment}/s3/artifact-bucket"
   description = "S3 artifact bucket name"
-  type        = "String"
-  value       = var.artifact_bucket_name
+  type      = "String"
+  value     = var.artifact_bucket_name
+  overwrite = true
 
   tags = var.tags
 }

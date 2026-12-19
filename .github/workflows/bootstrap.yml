@@ -196,6 +196,14 @@ jobs:
               && echo "deleted VPC $VPC_ID" || echo "skipped VPC $VPC_ID"
           done
 
+          # Delete CloudWatch log groups (AlreadyExists on re-bootstrap)
+          for lg in \
+            "/camera-store/${ENV}/app" \
+            "/camera-store/${ENV}/nginx"; do
+            aws logs delete-log-group --log-group-name "$lg" 2>/dev/null \
+              && echo "deleted log group $lg" || echo "skipped log group $lg (not found)"
+          done
+
           echo "Pre-cleanup complete"
 
       # ── Phase 2: Create full infrastructure using S3 backend ───────────────
