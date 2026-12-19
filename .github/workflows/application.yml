@@ -1,0 +1,370 @@
+# Pipeline 2: Application Build and Deployment
+#
+# Triggered by changes to application source code. Builds, tests, packages,
+# and deploys the camera-store Node.js app to EC2 via AWS SSM Run Command.
+#
+# Auth flow: GitHub OIDC → AWS STS AssumeRoleWithWebIdentity (AppDeploymentRole)
+# No SSH keys. No permanent AWS credentials. Deployment role CANNOT touch infra.
+
+name: Application CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "server.js"
+      - "routes/**"
+      - "src/**"
+      - "public/**"
+      - "data/**"
+      - "scripts/**"
+      - "deployment/**"
+      - "package*.json"
+      - ".github/workflows/application.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "server.js"
+      - "routes/**"
+      - "src/**"
+      - "public/**"
+      - "data/**"
+      - "package*.json"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "prod"
+        type: choice
+        options:
+          - dev
+          - prod
+
+# Minimal default permissions for all jobs.
+permissions:
+  contents: read
+
+# Prevent concurrent deployments to the same environment.
+concurrency:
+  group: deploy-${{ github.ref }}-${{ github.event.inputs.environment || 'prod' }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "18"
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  APP_NAME: camera-store
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────────
+  # test: Install dependencies, run tests, security audit.
+  # Runs on every push and pull_request — no AWS credentials required.
+  # ─────────────────────────────────────────────────────────────────────────────
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        # The app does not currently ship a test suite; this step will pass
+        # once tests are added. The test script is defined in package.json.
+        run: npm test --if-present
+
+      - name: Dependency security audit
+        # Flags known vulnerabilities in npm dependencies.
+        # --audit-level=high means only fail on high/critical CVEs.
+        run: npm audit --audit-level=high --omit=dev
+        continue-on-error: true  # Advisory: treat as warning until baseline is clean
+
+      - name: Scan for hardcoded secrets
+        uses: trufflesecurity/trufflehog@bce1dcc5b4c48a9af4c6a2a7ee4a9edd8e3b3516 # v3.88.27
+        with:
+          path: .
+          base: ${{ github.event.before || 'HEAD~1' }}
+          head: HEAD
+          extra_args: --only-verified
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # build: Build the client bundle and package the full app as a versioned tar.gz.
+  # Artifact is uploaded to GitHub and later pushed to S3 by the deploy job.
+  # ─────────────────────────────────────────────────────────────────────────────
+  build:
+    name: Build
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      artifact_version: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install all dependencies (including devDependencies for build)
+        run: npm ci
+
+      - name: Build client bundle
+        run: npm run build:client
+
+      - name: Set artifact metadata
+        id: meta
+        run: |
+          VERSION="${{ github.sha }}"
+          SHORT_SHA="${VERSION:0:8}"
+          TIMESTAMP=$(date -u +%Y%m%d%H%M%S)
+          ARTIFACT_NAME="${{ env.APP_NAME }}-${SHORT_SHA}-${TIMESTAMP}.tar.gz"
+          echo "version=${SHORT_SHA}" >> $GITHUB_OUTPUT
+          echo "artifact_name=${ARTIFACT_NAME}" >> $GITHUB_OUTPUT
+          echo "Artifact: ${ARTIFACT_NAME}"
+
+      - name: Package application
+        # Packages only production runtime files.
+        # node_modules is intentionally excluded — installed fresh on EC2.
+        run: |
+          ARTIFACT_NAME="${{ steps.meta.outputs.artifact_name }}"
+
+          # Create a staging directory with only files needed at runtime
+          mkdir -p dist
+
+          tar -czf "dist/${ARTIFACT_NAME}" \
+            --exclude='node_modules' \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='dist' \
+            --exclude='infrastructure' \
+            --exclude='docs' \
+            --exclude='*.log' \
+            server.js \
+            package.json \
+            package-lock.json \
+            routes/ \
+            src/ \
+            public/ \
+            data/ \
+            migrations/ \
+            db/ \
+            deployment/ \
+            scripts/
+
+          # Compute and store SHA-256 checksum for artifact integrity verification
+          sha256sum "dist/${ARTIFACT_NAME}" > "dist/${ARTIFACT_NAME}.sha256"
+          echo "Artifact size: $(du -sh dist/${ARTIFACT_NAME} | cut -f1)"
+          echo "SHA-256: $(cat dist/${ARTIFACT_NAME}.sha256)"
+
+      - name: Upload artifact to GitHub
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: app-artifact-${{ steps.meta.outputs.version }}
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # deploy: Authenticates to AWS, uploads artifact to S3, and triggers SSM
+  # deployment on EC2. Gated by GitHub Environment "production".
+  # Only runs on push to main (not on pull requests — PR builds never deploy).
+  # ─────────────────────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to EC2 (${{ github.event.inputs.environment || 'prod' }})
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production   # Enforces manual approval and secret scoping
+    if: |
+      github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+      github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write         # Required for OIDC token exchange
+
+    env:
+      TF_ENVIRONMENT: ${{ github.event.inputs.environment || 'prod' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download artifact from GitHub
+        uses: actions/download-artifact@fa0a91b85d4f404e444306234dc7f7a9e9361b1b # v4.1.9
+        with:
+          name: app-artifact-${{ needs.build.outputs.artifact_version }}
+          path: dist/
+
+      - name: Verify artifact integrity
+        run: |
+          ARTIFACT="${{ needs.build.outputs.artifact_name }}"
+          echo "Verifying artifact: ${ARTIFACT}"
+          sha256sum --check "dist/${ARTIFACT}.sha256"
+          echo "Integrity check passed."
+
+      - name: Configure AWS credentials (OIDC — AppDeploymentRole only)
+        # This role CANNOT create/modify/delete infrastructure.
+        # It can only: PutObject to artifact bucket prefix + SendCommand to tagged EC2.
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActions-AppDeploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 1800   # 30 min — sufficient for upload + deploy
+          mask-aws-account-id: true
+
+      - name: Verify deployment role identity
+        run: |
+          IDENTITY=$(aws sts get-caller-identity --output json)
+          ASSUMED_ARN=$(echo $IDENTITY | jq -r .Arn)
+          echo "Role: $ASSUMED_ARN"
+          if [[ "$ASSUMED_ARN" != *"app-deployment"* ]]; then
+            echo "ERROR: Unexpected role: $ASSUMED_ARN"
+            exit 1
+          fi
+
+      - name: Upload artifact to S3
+        env:
+          ARTIFACT_BUCKET: ${{ vars.ARTIFACT_BUCKET_NAME }}
+          ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+        run: |
+          S3_KEY="artifacts/${{ env.TF_ENVIRONMENT }}/${ARTIFACT_NAME}"
+          S3_URI="s3://${ARTIFACT_BUCKET}/${S3_KEY}"
+
+          echo "Uploading to ${S3_URI}"
+          aws s3 cp "dist/${ARTIFACT_NAME}" "${S3_URI}" \
+            --sse aws:kms \
+            --no-progress
+
+          aws s3 cp "dist/${ARTIFACT_NAME}.sha256" "${S3_URI}.sha256" \
+            --sse aws:kms
+
+          echo "artifact_s3_uri=${S3_URI}" >> $GITHUB_ENV
+          echo "Upload complete."
+
+      - name: Deploy via SSM Run Command
+        env:
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          DEPLOY_SCRIPT=$(cat deployment/deploy.sh | base64 -w 0)
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${EC2_INSTANCE_ID}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy camera-store ${GIT_SHA:0:8} via GitHub Actions run ${{ github.run_id }}" \
+            --parameters "{\"commands\":[\"echo '${DEPLOY_SCRIPT}' | base64 -d > /tmp/deploy.sh\",\"chmod +x /tmp/deploy.sh\",\"/tmp/deploy.sh '${artifact_s3_uri}' '${GIT_SHA}'\"]}" \
+            --timeout-seconds 300 \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: ${COMMAND_ID}"
+          echo "ssm_command_id=${COMMAND_ID}" >> $GITHUB_ENV
+
+      - name: Wait for SSM deployment to complete
+        run: |
+          INSTANCE_ID="${{ vars.EC2_INSTANCE_ID }}"
+          COMMAND_ID="${ssm_command_id}"
+          MAX_WAIT=300
+          ELAPSED=0
+
+          echo "Waiting for command ${COMMAND_ID} on instance ${INSTANCE_ID}..."
+
+          while [ $ELAPSED -lt $MAX_WAIT ]; do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${INSTANCE_ID}" \
+              --query "Status" \
+              --output text 2>/dev/null || echo "Pending")
+
+            echo "Status: ${STATUS} (${ELAPSED}s elapsed)"
+
+            case "$STATUS" in
+              Success)
+                echo "Deployment succeeded."
+                aws ssm get-command-invocation \
+                  --command-id "${COMMAND_ID}" \
+                  --instance-id "${INSTANCE_ID}" \
+                  --query "StandardOutputContent" \
+                  --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|DeliveryTimedOut|ExecutionTimedOut)
+                echo "Deployment FAILED with status: ${STATUS}"
+                aws ssm get-command-invocation \
+                  --command-id "${COMMAND_ID}" \
+                  --instance-id "${INSTANCE_ID}" \
+                  --query "StandardErrorContent" \
+                  --output text
+                exit 1
+                ;;
+            esac
+
+            sleep 10
+            ELAPSED=$((ELAPSED + 10))
+          done
+
+          echo "Timed out waiting for deployment."
+          exit 1
+
+      - name: Health check via SSM
+        run: |
+          HEALTH_CHECK_ID=$(aws ssm send-command \
+            --instance-ids "${{ vars.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Health check after deploy ${{ github.run_id }}" \
+            --parameters '{"commands":["curl -sf http://localhost:3000/api/health || exit 1"]}' \
+            --timeout-seconds 30 \
+            --query "Command.CommandId" \
+            --output text)
+
+          sleep 15
+
+          STATUS=$(aws ssm get-command-invocation \
+            --command-id "${HEALTH_CHECK_ID}" \
+            --instance-id "${{ vars.EC2_INSTANCE_ID }}" \
+            --query "Status" \
+            --output text)
+
+          if [ "$STATUS" != "Success" ]; then
+            echo "Health check FAILED. Triggering rollback..."
+            # Invoke rollback via SSM
+            aws ssm send-command \
+              --instance-ids "${{ vars.EC2_INSTANCE_ID }}" \
+              --document-name "AWS-RunShellScript" \
+              --comment "Rollback after failed health check" \
+              --parameters '{"commands":["/opt/camera-store/deployment/rollback.sh"]}' \
+              --timeout-seconds 120
+            exit 1
+          fi
+
+          echo "Health check passed."
+
+      - name: Report deployment status
+        if: always()
+        run: |
+          if [ "${{ job.status }}" == "success" ]; then
+            echo "::notice::Deployment of ${{ needs.build.outputs.artifact_name }} to ${{ env.TF_ENVIRONMENT }} SUCCEEDED (commit ${{ github.sha }})"
+          else
+            echo "::error::Deployment of ${{ needs.build.outputs.artifact_name }} to ${{ env.TF_ENVIRONMENT }} FAILED — check SSM command logs"
+          fi

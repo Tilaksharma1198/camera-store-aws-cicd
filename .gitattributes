@@ -1,0 +1,12 @@
+# Force LF line endings for shell scripts and Terraform files
+# to prevent the same CRLF issue that broke 01-apply-migrations.sh
+*.sh        text eol=lf
+*.tftpl     text eol=lf
+*.tf        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.json      text eol=lf
+*.sql       text eol=lf
+*.md        text eol=lf
+*.js        text eol=lf
+*.mjs       text eol=lf

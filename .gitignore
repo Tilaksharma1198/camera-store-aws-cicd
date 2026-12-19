@@ -1,7 +1,46 @@
+# Node.js
 node_modules/
-.env
-.DS_Store
-/.amplify/
+npm-debug.log*
+.npm
 
-.secrets/
-/amplify.local.json
+# Build output
+dist/
+public/app.js
+public/app.js.map
+
+# Terraform
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate
+**/terraform.tfstate.backup
+**/terraform.tfstate.*.backup
+**/*.tfplan
+**/tfplan
+**/.terraform.tfstate.lock.info
+
+# Terraform variable files with actual values (keep *.tfvars.example)
+# Note: terraform.tfvars is committed here as it contains no secrets.
+# If you add sensitive values, add it here.
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# AWS credentials
+.aws/
+credentials
+
+# Secrets
+*.pem
+*.key
+*.p12
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.idea/
+.vscode/settings.json
+*.swp

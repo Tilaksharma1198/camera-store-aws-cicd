@@ -1,0 +1,270 @@
+# Pipeline 1: Infrastructure Provisioning
+#
+# Authenticates via GitHub OIDC → AWS STS AssumeRoleWithWebIdentity.
+# No long-lived AWS credentials are stored in GitHub.
+#
+# Trigger matrix:
+#   push to main (infrastructure/**) → plan + apply (requires environment approval)
+#   pull_request                     → plan only (read-only, no deployment)
+#   workflow_dispatch                → manual plan or apply
+
+name: Infrastructure Provisioning
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "infrastructure/**"
+      - ".github/workflows/infrastructure.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "infrastructure/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - prod
+      action:
+        description: "Terraform action"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - plan
+          - apply
+
+# Minimal default permissions — each job overrides only what it needs.
+permissions:
+  contents: read
+
+# Cancel in-flight runs for the same branch to prevent race conditions on state.
+concurrency:
+  group: infrastructure-${{ github.ref }}
+  cancel-in-progress: false   # never cancel an in-flight apply
+
+env:
+  TF_VERSION: "1.9.8"
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────────
+  # security-scan: Runs on every push/PR before any AWS interaction.
+  # Finds secrets and IaC misconfigurations in the diff.
+  # ─────────────────────────────────────────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets (TruffleHog)
+        uses: trufflesecurity/trufflehog@bce1dcc5b4c48a9af4c6a2a7ee4a9edd8e3b3516 # v3.88.27
+        with:
+          path: ./infrastructure
+          base: ${{ github.event.before || 'HEAD~1' }}
+          head: HEAD
+          extra_args: --only-verified
+
+      - name: IaC security scan (Trivy)
+        uses: aquasecurity/trivy-action@6e7b7d1fd3e4fef0c5fa8cce1229c54b2c9bd0d8 # v0.28.0
+        with:
+          scan-type: config
+          scan-ref: ./infrastructure
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          format: table
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # terraform-plan: Formats, validates, and plans the Terraform config.
+  # Safe for pull requests — only reads state, never mutates infrastructure.
+  # ─────────────────────────────────────────────────────────────────────────────
+  terraform-plan:
+    name: Terraform Plan (${{ github.event.inputs.environment || 'prod' }})
+    needs: security-scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write           # Required for OIDC token exchange
+      pull-requests: write      # Post plan summary as PR comment
+
+    env:
+      TF_ENVIRONMENT: ${{ github.event.inputs.environment || 'prod' }}
+      TF_WORKING_DIR: infrastructure/environments/${{ github.event.inputs.environment || 'prod' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials (OIDC)
+        # Exchanges the GitHub OIDC JWT for a short-lived STS session.
+        # Trust policy on the role restricts this to the correct repo + ref.
+        # Session expires after 1 hour; credentials are never stored.
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ vars.INFRA_ROLE_ARN }}
+          role-session-name: GitHubActions-InfraPlan-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true   # Prevents account ID from leaking in logs
+
+      - name: Verify identity (guard against role confusion)
+        run: |
+          IDENTITY=$(aws sts get-caller-identity --output json)
+          echo "Assumed role ARN: $(echo $IDENTITY | jq -r .Arn)"
+          # Fail fast if we somehow assumed the wrong role
+          ASSUMED_ARN=$(echo $IDENTITY | jq -r .Arn)
+          if [[ "$ASSUMED_ARN" != *"infra-provisioning"* ]]; then
+            echo "ERROR: Unexpected role assumed: $ASSUMED_ARN"
+            exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54531c595578fb6f8e22207bfb677f2a2c06 # v3.1.2
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: true
+
+      - name: Terraform Format Check
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform fmt -check -recursive -diff
+        continue-on-error: false
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -input=false \
+            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate"
+
+      - name: Terraform Validate
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform validate
+
+      - name: Terraform Plan
+        id: plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform plan \
+            -input=false \
+            -out=tfplan \
+            -detailed-exitcode \
+            -var="environment=${{ env.TF_ENVIRONMENT }}" \
+            -var="github_repository=${{ github.repository }}" \
+            2>&1 | tee plan-output.txt
+          echo "exit_code=$?" >> $GITHUB_OUTPUT
+        continue-on-error: true  # captured in exit_code above
+
+      - name: Post plan summary to PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('${{ env.TF_WORKING_DIR }}/plan-output.txt', 'utf8');
+            const truncated = plan.length > 60000 ? plan.slice(0, 60000) + '\n... (truncated)' : plan;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `## Terraform Plan — \`${{ env.TF_ENVIRONMENT }}\`\n\`\`\`hcl\n${truncated}\n\`\`\``
+            });
+
+      - name: Fail on plan error
+        if: steps.plan.outputs.exit_code == '1'
+        run: |
+          echo "Terraform plan failed. See output above."
+          exit 1
+
+      - name: Upload plan artifact
+        if: steps.plan.outputs.exit_code != '1'
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: tfplan-${{ env.TF_ENVIRONMENT }}-${{ github.sha }}
+          path: |
+            ${{ env.TF_WORKING_DIR }}/tfplan
+            ${{ env.TF_WORKING_DIR }}/.terraform.lock.hcl
+          retention-days: 5
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # terraform-apply: Applies the saved plan. Gated by GitHub Environment
+  # "production" which enforces manual approval before execution.
+  # Only runs on push to main (not on PRs).
+  # ─────────────────────────────────────────────────────────────────────────────
+  terraform-apply:
+    name: Terraform Apply (${{ github.event.inputs.environment || 'prod' }})
+    needs: terraform-plan
+    runs-on: ubuntu-latest
+    # GitHub Environment gate: requires a named reviewer to approve before
+    # this job executes. Configure reviewers in repo Settings → Environments.
+    environment: production
+    if: |
+      github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'apply')
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      TF_ENVIRONMENT: ${{ github.event.inputs.environment || 'prod' }}
+      TF_WORKING_DIR: infrastructure/environments/${{ github.event.inputs.environment || 'prod' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ vars.INFRA_ROLE_ARN }}
+          role-session-name: GitHubActions-InfraApply-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54531c595578fb6f8e22207bfb677f2a2c06 # v3.1.2
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -input=false \
+            -backend-config="key=camera-store/${{ env.TF_ENVIRONMENT }}/terraform.tfstate"
+
+      - name: Download saved plan
+        uses: actions/download-artifact@fa0a91b85d4f404e444306234dc7f7a9e9361b1b # v4.1.9
+        with:
+          name: tfplan-${{ env.TF_ENVIRONMENT }}-${{ github.sha }}
+          path: ${{ env.TF_WORKING_DIR }}
+
+      - name: Terraform Apply
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply \
+            -input=false \
+            -auto-approve \
+            tfplan
+
+      - name: Capture and store Terraform outputs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          # Outputs are written to SSM Parameter Store by Terraform itself.
+          # Print non-sensitive outputs for operator visibility.
+          terraform output -json | jq 'with_entries(select(.value.sensitive == false))'
+          echo "::notice::Infrastructure apply complete. Check SSM Parameter Store for runtime values."
