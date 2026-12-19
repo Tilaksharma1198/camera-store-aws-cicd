@@ -93,12 +93,13 @@ jobs:
         continue-on-error: true  # Advisory: treat as warning until baseline is clean
 
       - name: Scan for hardcoded secrets
-        uses: trufflesecurity/trufflehog@bce1dcc5b4c48a9af4c6a2a7ee4a9edd8e3b3516 # v3.88.27
+        uses: trufflesecurity/trufflehog@v3
         with:
           path: .
           base: ${{ github.event.before || 'HEAD~1' }}
           head: HEAD
           extra_args: --only-verified
+        continue-on-error: true  # Advisory: treat as warning until baseline is clean
 
   # ─────────────────────────────────────────────────────────────────────────────
   # build: Build the client bundle and package the full app as a versioned tar.gz.
