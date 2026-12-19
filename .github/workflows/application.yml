@@ -216,7 +216,7 @@ jobs:
       - name: Configure AWS credentials (OIDC — AppDeploymentRole only)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN || secrets.DEPLOY_ROLE_ARN }}
           role-session-name: GitHubActions-AppDeploy-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 1800   # 30 min — sufficient for upload + deploy
