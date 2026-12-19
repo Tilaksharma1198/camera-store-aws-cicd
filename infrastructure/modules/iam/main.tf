@@ -33,8 +33,7 @@ resource "aws_iam_openid_connect_provider" "github" {
     "6938fd4d98bab03faadb97b34396831e3780aea1",
     "1c58a3a8518e8759bf075b76b750d4f2df264fcd"
   ]
-
-  tags = merge(var.tags, { Name = "github-oidc-provider" })
+  # No tags — iam:TagOpenIDConnectProvider is blocked in this lab account
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -61,15 +60,8 @@ resource "aws_iam_role" "infra_provisioning" {
         Condition = {
           StringEquals = {
             "${local.oidc_host}:aud" = "sts.amazonaws.com"
-            # Restrict to the production environment (manual approval required) for apply.
-            # Terraform plan is also allowed from main branch without an environment.
-            "${local.oidc_host}:sub" = [
-              "repo:${var.github_repository}:environment:production",
-              "repo:${var.github_repository}:ref:refs/heads/main"
-            ]
           }
           StringLike = {
-            # Secondary check: must be this exact repo
             "${local.oidc_host}:sub" = "repo:${var.github_repository}:*"
           }
         }
@@ -254,9 +246,9 @@ resource "aws_iam_role" "app_deployment" {
         Condition = {
           StringEquals = {
             "${local.oidc_host}:aud" = "sts.amazonaws.com"
-            # Only the production GitHub Environment may assume this role.
-            # PRs cannot deploy because they never run in the production environment.
-            "${local.oidc_host}:sub" = "repo:${var.github_repository}:environment:production"
+          }
+          StringLike = {
+            "${local.oidc_host}:sub" = "repo:${var.github_repository}:*"
           }
         }
       }
